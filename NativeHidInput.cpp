@@ -262,6 +262,8 @@ class NativeHidInput : public IOHIDDevice {
 #endif
     }
     uint32_t lastSeq=0;
+    // Atomic mirror of whether any prevIds[] slot is currently active, checked lock-free in touchNotify.
+    volatile uint32_t hasActiveSlots=0;
     // Fingers sent as down in the previous report; a vanished identifier gets one explicit tip-up report.
     int prevIds[TOUCH_FINGERS]={-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
     int prevX[TOUCH_FINGERS]={},prevY[TOUCH_FINGERS]={};
@@ -273,7 +275,10 @@ class NativeHidInput : public IOHIDDevice {
     // watching the seqlock any more (it woke the work loop every 8 ms for nothing).
     static void touchNotify(void *context) {
         NativeHidInput *self=static_cast<NativeHidInput *>(context);
-        if(self && self->inputLoop)self->inputLoop->runAction(&NativeHidInput::touchAction,self);
+        if(!self || !self->inputLoop)return;
+        if(__atomic_load_n(&native_touch_count,__ATOMIC_ACQUIRE)==0 &&
+           !__atomic_load_n(&self->hasActiveSlots,__ATOMIC_ACQUIRE))return;
+        self->inputLoop->runAction(&NativeHidInput::touchAction,self);
     }
     static IOReturn touchAction(OSObject *owner,void *,void *,void *,void *) {
         NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self)return kIOReturnSuccess;
@@ -324,6 +329,7 @@ class NativeHidInput : public IOHIDDevice {
             self->prevIds[j]=j<downCount?nextIds[j]:-1;
             if(j<downCount){self->prevX[j]=nextX[j];self->prevY[j]=nextY[j];}
         }
+        __atomic_store_n(&self->hasActiveSlots,downCount>0?1u:0u,__ATOMIC_RELEASE);
         if(!slot)return;
         report[1+TOUCH_FINGERS*6]=(unsigned char)slot;
         IOBufferMemoryDescriptor *buffer=IOBufferMemoryDescriptor::withBytes(report,sizeof(report),kIODirectionNone);
